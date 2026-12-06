@@ -27,6 +27,7 @@ DEFAULT = {
     "users": {},       # id -> {"name":..,"first":ts,"msgs":n}
     "next_id": 1,
     "no_answer": [],   # last questions AI could not answer
+    "admins": [],      # extra admin telegram ids (owner = ADMIN_ID)
 }
 STATE = {}
 PENDING = {}   # admin pending input
@@ -168,7 +169,7 @@ def admin_menu():
         [("📚 المعلومات", "a:kn"), ("💬 الردود الجاهزة", "a:rules")],
         [("🔘 الأزرار", "a:btns"), ("🤖 الذكاء: " + ai, "a:ai")],
         [("📊 إحصائيات", "a:stats"), ("❓ أسئلة بلا جواب", "a:noans")],
-        [("📢 رسالة للكل", "a:bc")],
+        [("📢 رسالة للكل", "a:bc"), ("👥 الأدمنية", "a:adm")],
     ])
 
 
@@ -196,11 +197,41 @@ def nid():
 
 
 # ---- admin ----
+def is_admin(uid):
+    return uid == ADMIN_ID or uid in STATE.get("admins", [])
+
+
 def show_main(chat):
     send(chat, "🛠 لوحة التحكم. من هنا تضيف وتعدل كل شي.", admin_menu())
 
 
 def admin_cb(chat, data):
+    if data == "a:adm":
+        if chat != ADMIN_ID:
+            return send(chat, "إدارة الأدمنية للمالك فقط.")
+        ids = STATE["admins"]
+        txt = "👥 الأدمنية\nالمالك: %d" % ADMIN_ID
+        for i in ids:
+            nm = STATE["users"].get(str(i), {}).get("name", "")
+            txt += "\n• %d %s" % (i, nm)
+        txt += "\n\nاضغط على أدمن لحذفه."
+        rows = [[("🗑 %d" % i, "d:adm:%d" % i)] for i in ids]
+        rows.append([("➕ إضافة أدمن", "n:adm")])
+        rows.append([("⬅️ رجوع", "a:main")])
+        return send(chat, txt, ikb(rows))
+    if data == "n:adm":
+        if chat != ADMIN_ID:
+            return send(chat, "إدارة الأدمنية للمالك فقط.")
+        PENDING[chat] = {"act": "adm1"}
+        return send(chat, "أرسل رقم تليجرام (ID) للشخص، أو حوّل (Forward) لي أي رسالة منه. أو /cancel\nملاحظة: لازم يكون فتح البوت وضغط /start.")
+    if data.startswith("d:adm:"):
+        if chat != ADMIN_ID:
+            return
+        i = int(data.split(":")[2])
+        with LOCK:
+            STATE["admins"] = [x for x in STATE["admins"] if x != i]
+        save()
+        return admin_cb(chat, "a:adm")
     if data == "a:main":
         PENDING.pop(chat, None)
         return show_main(chat)
@@ -265,7 +296,7 @@ def admin_cb(chat, data):
         return admin_cb(chat, "a:" + kind)
 
 
-def admin_text(chat, text):
+def admin_text(chat, text, msg=None):
     p = PENDING.get(chat)
     if text.strip() == "/cancel":
         PENDING.pop(chat, None)
@@ -273,6 +304,28 @@ def admin_text(chat, text):
     if not p:
         return False
     act = p["act"]
+    if act == "adm1":
+        uid2 = None
+        fwd = (msg or {}).get("forward_origin", {}) or {}
+        if fwd.get("type") == "user":
+            uid2 = fwd["sender_user"]["id"]
+        elif (msg or {}).get("forward_from"):
+            uid2 = msg["forward_from"]["id"]
+        elif re.fullmatch(r"\d{5,15}", text.strip()):
+            uid2 = int(text.strip())
+        if uid2 is None:
+            return send(chat, "ما فهمت. أرسل رقم ID (أرقام فقط) أو حوّل رسالة منه، أو /cancel")
+        PENDING.pop(chat)
+        with LOCK:
+            if uid2 != ADMIN_ID and uid2 not in STATE["admins"]:
+                STATE["admins"].append(uid2)
+        save()
+        send(chat, "تمت إضافة الأدمن %d ✅ يكدر يفتح /admin" % uid2)
+        try:
+            send(uid2, "صرت أدمن بالبوت. اكتب /admin لفتح لوحة التحكم.")
+        except Exception:
+            pass
+        return admin_cb(chat, "a:adm")
     if act in ("prompt", "welcome"):
         STATE[act] = text
         save()
@@ -333,16 +386,16 @@ def handle_message(msg):
         return
     text = msg.get("text") or ""
     uid = msg["from"]["id"]
-    is_admin = uid == ADMIN_ID
+    is_admin_ = is_admin(uid)
     track(msg)
-    if is_admin:
+    if is_admin_:
         if text in ("/admin", "/panel", "/menu"):
             return show_main(chat)
         if text.startswith("/start"):
             send(chat, STATE["welcome"], user_kb())
             return send(chat, "أنت الأدمن. اكتب /admin لفتح لوحة التحكم.")
         if PENDING.get(chat) is not None or text.strip() == "/cancel":
-            r = admin_text(chat, text)
+            r = admin_text(chat, text, msg)
             if r is not False:
                 return
     if text.startswith("/start"):
@@ -378,7 +431,7 @@ def handle_cb(cb):
             if b["id"] == i:
                 return send(chat, b["reply"], user_kb())
         return
-    if uid != ADMIN_ID:
+    if not is_admin(uid):
         return
     admin_cb(chat, data)
 
